@@ -5,13 +5,16 @@ import dotenv from 'dotenv';
 import {
   createConsultation,
   deleteConsultation,
+  getAllConsultationsForExport,
   getConsultationById,
+  getConsultationsByIds,
   getStoredAdminPasswordHash,
   initDatabase,
   listConsultations,
   saveAdminPasswordHash,
   updateConsultation,
 } from './server/db.ts';
+import { buildConsultationWorkbook } from './server/excelExport.ts';
 import {
   checkLoginRateLimit,
   clearLoginFailures,
@@ -198,6 +201,88 @@ app.get('/api/consultations', requireAdminAuth, (req, res) => {
   const pageSize = sanitizePageSizeParam(req.query.pageSize, DEFAULT_PAGE_SIZE);
   const result = listConsultations(query, page, pageSize);
   res.json(result);
+});
+
+const MAX_EXPORT_SELECTED_IDS = 1000;
+
+function getSeoulDateStamp(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const d = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${y}-${m}-${d}`;
+}
+
+// Admin: Export consultation charts (bulk/search or selected rows) to Excel (.xlsx)
+app.post('/api/consultations/export', requireAdminAuth, async (req, res) => {
+  try {
+    const mode = req.body?.mode === 'selected' ? 'selected' : 'all';
+    const rawQuery = typeof req.body?.q === 'string' ? req.body.q : '';
+
+    let records;
+    if (mode === 'selected') {
+      if (!Array.isArray(req.body?.ids)) {
+        res.status(400).json({ error: '선택할 상담차트 목록 형식이 올바르지 않습니다.' });
+        return;
+      }
+      const uniqueIds = Array.from(
+        new Set<number>(
+          req.body.ids
+            .map((v: unknown) => (typeof v === 'number' ? v : Number.NaN))
+            .filter((n: number) => Number.isSafeInteger(n) && n > 0)
+        )
+      );
+      if (uniqueIds.length === 0) {
+        res.status(400).json({ error: '다운로드할 고객을 1명 이상 선택해 주세요.' });
+        return;
+      }
+      if (uniqueIds.length > MAX_EXPORT_SELECTED_IDS) {
+        res.status(400).json({
+          error: `선택 다운로드는 한 번에 최대 ${MAX_EXPORT_SELECTED_IDS}건까지 가능합니다.`,
+        });
+        return;
+      }
+      records = getConsultationsByIds(uniqueIds);
+    } else {
+      records = getAllConsultationsForExport(rawQuery);
+    }
+
+    if (records.length === 0) {
+      res.status(404).json({ error: '내보낼 상담차트 데이터가 없습니다.' });
+      return;
+    }
+
+    const buffer = await buildConsultationWorkbook(records);
+    const dateStamp = getSeoulDateStamp();
+    const labelSuffix =
+      mode === 'selected'
+        ? `선택_${records.length}건`
+        : rawQuery.trim()
+          ? `검색결과_${records.length}건`
+          : `전체_${records.length}건`;
+    const koFilename = `닥터포헤어_성신여대점_상담차트_${labelSuffix}_${dateStamp}.xlsx`;
+    const asciiFallback = `drforhair_charts_${dateStamp}.xlsx`;
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(koFilename)}`
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
+  } catch (err) {
+    console.error('Excel export failed:', err);
+    res.status(500).json({ error: '엑셀 파일 생성 중 오류가 발생했습니다.' });
+  }
 });
 
 // Admin: Fetch single consultation record

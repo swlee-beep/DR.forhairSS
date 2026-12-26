@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Download,
   KeyRound,
   Loader2,
   LogOut,
@@ -30,6 +31,7 @@ import {
   ApiError,
   changeAdminPassword,
   deleteConsultationRecord,
+  downloadConsultationsExcel,
   fetchConsultationDetail,
   fetchConsultations,
   updateConsultationRecord,
@@ -79,12 +81,25 @@ export function AdminDashboard({
   const [deleteTarget, setDeleteTarget] = useState<ConsultationRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+  const [isExporting, setIsExporting] = useState(false);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
+
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [pwError, setPwError] = useState('');
   const [isChangingPw, setIsChangingPw] = useState(false);
+
+  const allOnPageSelected = items.length > 0 && items.every((item) => selectedIds.has(item.id));
+  const someOnPageSelected = items.some((item) => selectedIds.has(item.id)) && !allOnPageSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someOnPageSelected;
+    }
+  }, [someOnPageSelected]);
 
   const loadList = useCallback(
     async (query: string, targetPage: number) => {
@@ -181,7 +196,14 @@ export function AdminDashboard({
     if (!deleteTarget) return;
     setIsDeleting(true);
     try {
-      await deleteConsultationRecord(token, deleteTarget.id);
+      const deletedId = deleteTarget.id;
+      await deleteConsultationRecord(token, deletedId);
+      setSelectedIds((prev) => {
+        if (!prev.has(deletedId)) return prev;
+        const next = new Set(prev);
+        next.delete(deletedId);
+        return next;
+      });
       setDeleteTarget(null);
       setSelectedRecord(null);
       setEditDraft(null);
@@ -197,6 +219,65 @@ export function AdminDashboard({
       setDeleteTarget(null);
     } finally {
       setIsDeleting(false);
+    }
+  }
+
+  function toggleSelectAllOnPage() {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allOnPageSelected) {
+        items.forEach((item) => next.delete(item.id));
+      } else {
+        items.forEach((item) => next.add(item.id));
+      }
+      return next;
+    });
+  }
+
+  function toggleSelectRow(id: number) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  async function handleExportExcel(mode: 'all' | 'selected') {
+    setDetailError('');
+    if (mode === 'selected' && selectedIds.size === 0) {
+      setDetailError('다운로드할 고객을 먼저 선택해 주세요.');
+      return;
+    }
+    setIsExporting(true);
+    try {
+      const ids = mode === 'selected' ? Array.from(selectedIds) : undefined;
+      await downloadConsultationsExcel(token, {
+        mode,
+        ids,
+        q: mode === 'all' ? searchQuery : undefined,
+      });
+      if (mode === 'selected') {
+        setToastMessage(`선택한 고객 ${selectedIds.size}건의 엑셀 파일이 다운로드되었습니다.`);
+      } else {
+        const label = searchQuery.trim()
+          ? `검색 결과 ${pagination.totalCount}건`
+          : `전체 ${pagination.totalCount}건`;
+        setToastMessage(`${label}의 엑셀 파일이 다운로드되었습니다.`);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onLogout();
+        return;
+      }
+      setDetailError(
+        err instanceof Error ? err.message : '엑셀 파일 다운로드에 실패했습니다.'
+      );
+    } finally {
+      setIsExporting(false);
     }
   }
 
@@ -372,22 +453,71 @@ export function AdminDashboard({
       ) : (
         /* List & Search View */
         <div className="space-y-5">
-          <div className="relative max-w-md">
-            <Search
-              className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              aria-label="고객 이름 검색"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setPage(1);
-              }}
-              placeholder="전체 고객 이름 검색 (일부 글자 입력 가능)"
-              className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl border border-line-strong bg-white text-sm text-ink placeholder:text-ink-muted focus:border-brand transition-colors"
-            />
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative w-full lg:max-w-md">
+              <Search
+                className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                aria-label="고객 이름 검색"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="전체 고객 이름 검색 (일부 글자 입력 가능)"
+                className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl border border-line-strong bg-white text-sm text-ink placeholder:text-ink-muted focus:border-brand transition-colors"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+              {selectedIds.size > 0 && (
+                <div className="inline-flex items-center gap-2 mr-1 text-xs sm:text-sm text-ink-secondary tabular-nums whitespace-nowrap">
+                  <span>
+                    선택 <strong className="font-semibold text-clinic-navy">{selectedIds.size}건</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    className="text-xs font-medium text-ink-muted hover:text-ink underline underline-offset-2 whitespace-nowrap"
+                  >
+                    선택 해제
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => handleExportExcel('selected')}
+                disabled={selectedIds.size === 0 || isExporting}
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-line-strong bg-white text-xs sm:text-sm font-semibold text-ink hover:border-clinic-navy hover:text-clinic-navy disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 tabular-nums"
+              >
+                {isExporting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                )}
+                {selectedIds.size > 0
+                  ? `선택 엑셀 다운로드 (${selectedIds.size}건)`
+                  : '선택 엑셀 다운로드'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleExportExcel('all')}
+                disabled={pagination.totalCount === 0 || isExporting}
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-clinic-navy text-white text-xs sm:text-sm font-semibold hover:bg-clinic-navy/90 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+              >
+                {isExporting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                )}
+                {searchQuery.trim() ? '검색결과 엑셀 다운로드' : '전체 엑셀 다운로드'}
+              </button>
+            </div>
           </div>
 
           <div className="bg-white border border-line rounded-xl overflow-hidden">
@@ -435,9 +565,19 @@ export function AdminDashboard({
             ) : (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse min-w-[700px]">
+                  <table className="w-full text-left border-collapse min-w-[760px]">
                     <thead>
                       <tr className="border-b border-line bg-canvas/70 text-xs font-semibold text-ink-secondary">
+                        <th className="py-3 pl-4 pr-2 w-12">
+                          <input
+                            ref={selectAllRef}
+                            type="checkbox"
+                            aria-label="현재 페이지 전체 선택"
+                            checked={allOnPageSelected}
+                            onChange={toggleSelectAllOnPage}
+                            className="w-4 h-4 rounded border-line-strong text-clinic-navy focus:ring-clinic-navy cursor-pointer align-middle"
+                          />
+                        </th>
                         <th className="py-3 px-4 w-16">번호</th>
                         <th className="py-3 px-4">작성일시</th>
                         <th className="py-3 px-4">고객명</th>
@@ -449,48 +589,62 @@ export function AdminDashboard({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line text-sm">
-                      {items.map((item) => (
-                        <tr
-                          key={item.id}
-                          className="hover:bg-canvas/60 transition-colors"
-                        >
-                          <td className="py-3.5 px-4 text-ink-muted tabular-nums">#{item.id}</td>
-                          <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
-                            {formatKoreanDateTime(item.createdAt)}
-                          </td>
-                          <td className="py-3.5 px-4 font-semibold text-ink">
-                            <button
-                              type="button"
-                              onClick={() => handleSelectRecord(item.id)}
-                              className="hover:text-brand hover:underline underline-offset-2 text-left"
-                            >
-                              {item.name}
-                            </button>
-                          </td>
-                          <td className="py-3.5 px-4 text-ink-secondary">
-                            {item.gender === 'woman' ? '여성' : '남성'}
-                          </td>
-                          <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
-                            {item.phone}
-                          </td>
-                          <td className="py-3.5 px-4 text-ink-secondary max-w-[180px] truncate">
-                            {item.visitPaths.length > 0 ? item.visitPaths.join(' · ') : '-'}
-                          </td>
-                          <td className="py-3.5 px-4 text-ink-secondary max-w-[200px] truncate">
-                            {item.programName || '-'}
-                          </td>
-                          <td className="py-3.5 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleSelectRecord(item.id)}
-                              disabled={isLoadingDetail}
-                              className="min-h-[34px] px-3 py-1 rounded-lg border border-line-strong text-xs font-semibold text-ink hover:border-brand hover:text-brand transition-colors whitespace-nowrap"
-                            >
-                              상세보기
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {items.map((item) => {
+                        const isChecked = selectedIds.has(item.id);
+                        return (
+                          <tr
+                            key={item.id}
+                            className={`transition-colors ${
+                              isChecked ? 'bg-clinic-navy-soft/45' : 'hover:bg-canvas/60'
+                            }`}
+                          >
+                            <td className="py-3.5 pl-4 pr-2 w-12">
+                              <input
+                                type="checkbox"
+                                aria-label={`${item.name} 상담차트 선택`}
+                                checked={isChecked}
+                                onChange={() => toggleSelectRow(item.id)}
+                                className="w-4 h-4 rounded border-line-strong text-clinic-navy focus:ring-clinic-navy cursor-pointer align-middle"
+                              />
+                            </td>
+                            <td className="py-3.5 px-4 text-ink-muted tabular-nums">#{item.id}</td>
+                            <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
+                              {formatKoreanDateTime(item.createdAt)}
+                            </td>
+                            <td className="py-3.5 px-4 font-semibold text-ink">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectRecord(item.id)}
+                                className="hover:text-brand hover:underline underline-offset-2 text-left"
+                              >
+                                {item.name}
+                              </button>
+                            </td>
+                            <td className="py-3.5 px-4 text-ink-secondary">
+                              {item.gender === 'woman' ? '여성' : '남성'}
+                            </td>
+                            <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
+                              {item.phone}
+                            </td>
+                            <td className="py-3.5 px-4 text-ink-secondary max-w-[180px] truncate">
+                              {item.visitPaths.length > 0 ? item.visitPaths.join(' · ') : '-'}
+                            </td>
+                            <td className="py-3.5 px-4 text-ink-secondary max-w-[200px] truncate">
+                              {item.programName || '-'}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectRecord(item.id)}
+                                disabled={isLoadingDetail}
+                                className="min-h-[34px] px-3 py-1 rounded-lg border border-line-strong text-xs font-semibold text-ink hover:border-brand hover:text-brand transition-colors whitespace-nowrap"
+                              >
+                                상세보기
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

@@ -136,3 +136,62 @@ export async function deleteConsultationRecord(token: string, id: number): Promi
     headers: authHeader(token),
   });
 }
+
+function parseDownloadFilename(contentDisposition: string | null): string {
+  const fallback = '닥터포헤어_성신여대점_상담차트.xlsx';
+  if (!contentDisposition) return fallback;
+
+  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(contentDisposition);
+  if (utf8Match && utf8Match[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      // fall through to ascii filename
+    }
+  }
+
+  const asciiMatch = /filename="([^"]+)"/i.exec(contentDisposition);
+  if (asciiMatch && asciiMatch[1]) {
+    return asciiMatch[1].trim();
+  }
+  return fallback;
+}
+
+export async function downloadConsultationsExcel(
+  token: string,
+  options: { mode: 'all' | 'selected'; ids?: number[]; q?: string }
+): Promise<{ filename: string }> {
+  const response = await fetch('/api/consultations/export', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeader(token),
+    },
+    body: JSON.stringify(options),
+  });
+
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new ApiError(
+      typeof payload.error === 'string'
+        ? payload.error
+        : '엑셀 파일을 다운로드하지 못했습니다.',
+      response.status
+    );
+  }
+
+  const filename = parseDownloadFilename(response.headers.get('Content-Disposition'));
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
+  return { filename };
+}

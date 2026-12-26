@@ -282,6 +282,44 @@ export function getConsultationById(id: number): ConsultationRecord | null {
   return rowToRecord(row);
 }
 
+export function getAllConsultationsForExport(searchQuery: string = ''): ConsultationRecord[] {
+  const trimmed = searchQuery.trim();
+  const rows = trimmed
+    ? db
+        .prepare(
+          `SELECT id, payload_json, created_at, updated_at
+           FROM consultations
+           WHERE name LIKE ?
+           ORDER BY created_at DESC, id DESC`
+        )
+        .all(`%${trimmed}%`)
+    : db
+        .prepare(
+          `SELECT id, payload_json, created_at, updated_at
+           FROM consultations
+           ORDER BY created_at DESC, id DESC`
+        )
+        .all();
+  return rows.map((row) => rowToRecord(row));
+}
+
+export function getConsultationsByIds(ids: number[]): ConsultationRecord[] {
+  const uniqueIds = Array.from(
+    new Set(ids.filter((id) => Number.isSafeInteger(id) && id > 0))
+  );
+  if (uniqueIds.length === 0) return [];
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT id, payload_json, created_at, updated_at
+       FROM consultations
+       WHERE id IN (${placeholders})
+       ORDER BY created_at DESC, id DESC`
+    )
+    .all(...uniqueIds);
+  return rows.map((row) => rowToRecord(row));
+}
+
 export function createConsultation(data: ConsultationFormData): ConsultationRecord {
   const now = new Date().toISOString();
   const result = db
