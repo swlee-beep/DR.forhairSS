@@ -1,16 +1,17 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import type { User } from 'firebase/auth';
 import { Lock } from 'lucide-react';
 import { createEmptyChart } from './shared/chartSchema.ts';
 import type {
-  AdminStatusResponse,
   ConsultationFormData,
   ConsultationRecord,
 } from './shared/chartSchema.ts';
 import { validateConsultationForSubmit } from './shared/validation.ts';
 import { createConsultationInFirestore } from './lib/consultationsStore.ts';
+import { auth } from './lib/firebase.ts';
 import { formatKoreanFirestoreError } from './lib/firestoreError.ts';
-import { fetchAdminStatus, logoutAdmin } from './utils/api.ts';
 import { BRAND_ASSETS } from './utils/brandAssets.ts';
 import { AdminAuthModal } from './components/AdminAuthModal.tsx';
 import { AdminDashboard } from './components/AdminDashboard.tsx';
@@ -32,49 +33,44 @@ export default function App() {
     createdAt: string;
   } | null>(null);
 
-  // Admin state (token strictly in React memory, never localStorage)
-  const [adminToken, setAdminToken] = useState<string>('');
-  const [adminMode, setAdminMode] = useState<AdminStatusResponse['mode']>('configured');
+  // Firebase Auth state for admin login
+  const [adminUser, setAdminUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [isCheckingAdmin, setIsCheckingAdmin] = useState(false);
 
   // Record mounted strictly for @media print A4 sheet output
   const [activePrintRecord, setActivePrintRecord] = useState<ConsultationRecord | null>(null);
 
-  async function handleOpenAdmin() {
-    if (adminToken) {
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAdminUser(user);
+      setAuthReady(true);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  function handleOpenAdmin() {
+    if (adminUser) {
       setView('admin');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    setIsCheckingAdmin(true);
-    try {
-      const status = await fetchAdminStatus();
-      setAdminMode(status.mode);
-      setShowAuthModal(true);
-    } catch {
-      setAdminMode('configured');
-      setShowAuthModal(true);
-    } finally {
-      setIsCheckingAdmin(false);
-    }
+    setShowAuthModal(true);
   }
 
-  function handleAuthenticated(token: string, nextMode: AdminStatusResponse['mode']) {
-    setAdminToken(token);
-    setAdminMode(nextMode);
+  function handleAuthenticated(user: User) {
+    setAdminUser(user);
     setShowAuthModal(false);
     setView('admin');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   const handleLogout = useCallback(() => {
-    if (adminToken) {
-      logoutAdmin(adminToken);
-    }
-    setAdminToken('');
+    void signOut(auth);
+    setAdminUser(null);
     setActivePrintRecord(null);
     setView('intake');
-  }, [adminToken]);
+  }, []);
 
   async function handleCustomerSubmit(event: FormEvent) {
     event.preventDefault();
@@ -144,11 +140,11 @@ export default function App() {
           <button
             type="button"
             onClick={handleOpenAdmin}
-            disabled={isCheckingAdmin}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-white"
+            disabled={!authReady}
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-white disabled:opacity-70"
           >
             <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-            {view === 'admin' ? '관리자 모드' : '관리자'}
+            {view === 'admin' && adminUser ? '관리자 모드' : '관리자'}
           </button>
         </div>
       </header>
@@ -157,14 +153,22 @@ export default function App() {
       <main className="flex-1 no-print">
         {view === 'intake' && (
           <div className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 space-y-6">
-            {/* Attached Dr.FORHAIR Clinic Hero Banner */}
-            <div className="rounded-2xl overflow-hidden border border-line bg-[#E8E9EC]">
+            {/* Attached Dr.FORHAIR Clinic Hero Banner with crisp store name typography */}
+            <div className="relative rounded-2xl overflow-hidden border border-line bg-[#E8E9EC]">
               <img
                 src={BRAND_ASSETS.heroBanner}
-                alt="닥터포헤어 - 진짜 두피전문가를 만나세요."
+                alt="닥터포헤어 성신여대점 - 진짜 두피전문가를 만나세요."
                 referrerPolicy="no-referrer"
                 className="w-full h-auto block"
               />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute left-0 bottom-[6%] top-[73%] w-[39.6%] flex items-center justify-center px-2"
+              >
+                <span className="text-white font-bold tracking-[0.08em] leading-none text-[clamp(0.8rem,3.3vw,1.95rem)] sm:text-[clamp(1.2rem,2.9vw,1.95rem)] whitespace-nowrap select-none">
+                  성신여대점
+                </span>
+              </div>
             </div>
 
             <ConsultationForm
@@ -192,11 +196,9 @@ export default function App() {
           />
         )}
 
-        {view === 'admin' && adminToken && (
+        {view === 'admin' && adminUser && (
           <AdminDashboard
-            token={adminToken}
-            adminMode={adminMode}
-            onTokenChange={setAdminToken}
+            adminUser={adminUser}
             onLogout={handleLogout}
             onBackToIntake={() => setView('intake')}
             onActivePrintRecordChange={setActivePrintRecord}
@@ -209,10 +211,9 @@ export default function App() {
         닥터포헤어(Dr.FORHAIR) 성신여대점 두피모발관리센터
       </footer>
 
-      {/* Admin Password Login / Setup Modal */}
+      {/* Admin Firebase Email/Password Login Modal */}
       {showAuthModal && (
         <AdminAuthModal
-          mode={adminMode}
           onAuthenticated={handleAuthenticated}
           onClose={() => setShowAuthModal(false)}
         />

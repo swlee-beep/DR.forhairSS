@@ -15,6 +15,7 @@ import {
   updateConsultation,
 } from './server/db.ts';
 import { buildConsultationWorkbook } from './server/excelExport.ts';
+import { requireFirebaseAdminAuth } from './server/firebaseIdToken.ts';
 import {
   checkLoginRateLimit,
   clearLoginFailures,
@@ -218,8 +219,8 @@ function getSeoulDateStamp(): string {
   return `${y}-${m}-${d}`;
 }
 
-// Admin: Export consultation charts (Firestore records or legacy SQLite fallback) to Excel (.xlsx)
-app.post('/api/consultations/export', requireAdminAuth, async (req, res) => {
+// Admin: Export consultation charts (Firestore records) to Excel (.xlsx)
+app.post('/api/consultations/export', requireFirebaseAdminAuth, async (req, res) => {
   try {
     const mode = req.body?.mode === 'selected' ? 'selected' : 'all';
     const rawQuery = typeof req.body?.q === 'string' ? req.body.q : '';

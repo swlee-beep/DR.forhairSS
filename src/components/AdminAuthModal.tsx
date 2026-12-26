@@ -1,23 +1,19 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
+import { signInWithEmailAndPassword } from 'firebase/auth';
+import type { User } from 'firebase/auth';
 import { Loader2, Lock, X } from 'lucide-react';
-import type { AdminStatusResponse } from '../shared/chartSchema.ts';
-import { ApiError, loginAdmin, setupAdminPassword } from '../utils/api.ts';
+import { auth } from '../lib/firebase.ts';
+import { formatKoreanFirebaseAuthError } from '../lib/authErrors.ts';
 
 interface AdminAuthModalProps {
-  mode: AdminStatusResponse['mode'];
-  onAuthenticated: (token: string, nextMode: AdminStatusResponse['mode']) => void;
+  onAuthenticated: (user: User) => void;
   onClose: () => void;
 }
 
-export function AdminAuthModal({
-  mode,
-  onAuthenticated,
-  onClose,
-}: AdminAuthModalProps) {
-  const isSetup = mode === 'setup_required';
+export function AdminAuthModal({ onAuthenticated, onClose }: AdminAuthModalProps) {
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
@@ -25,33 +21,24 @@ export function AdminAuthModal({
     event.preventDefault();
     setError('');
 
-    const trimmed = password.trim();
-    if (!trimmed) {
+    const trimmedEmail = email.trim();
+    const trimmedPassword = password.trim();
+
+    if (!trimmedEmail) {
+      setError('관리자 이메일을 입력해 주세요.');
+      return;
+    }
+    if (!trimmedPassword) {
       setError('비밀번호를 입력해 주세요.');
       return;
     }
 
-    if (isSetup) {
-      if (trimmed.length < 4) {
-        setError('비밀번호는 4자 이상으로 설정해 주세요.');
-        return;
-      }
-      if (trimmed !== confirmPassword.trim()) {
-        setError('비밀번호 확인이 일치하지 않습니다.');
-        return;
-      }
-    }
-
     setIsLoading(true);
     try {
-      const res = isSetup ? await setupAdminPassword(trimmed) : await loginAdmin(trimmed);
-      onAuthenticated(res.token, res.mode);
+      const credential = await signInWithEmailAndPassword(auth, trimmedEmail, trimmedPassword);
+      onAuthenticated(credential.user);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError('서버와 통신하지 못했습니다. 잠시 후 다시 시도해 주세요.');
-      }
+      setError(formatKoreanFirebaseAuthError(err));
     } finally {
       setIsLoading(false);
     }
@@ -69,7 +56,7 @@ export function AdminAuthModal({
           <div className="flex items-center gap-2.5">
             <Lock className="w-4 h-4 text-brand" aria-hidden="true" />
             <h2 id="admin-auth-title" className="text-base font-bold text-ink">
-              {isSetup ? '초기 관리자 비밀번호 설정' : '관리자 로그인'}
+              관리자 로그인
             </h2>
           </div>
           <button
@@ -84,47 +71,42 @@ export function AdminAuthModal({
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           <p className="text-sm text-ink-secondary leading-relaxed">
-            {isSetup
-              ? '아직 관리자 비밀번호가 등록되지 않았습니다. 닥터포헤어 성신여대점 상담차트를 조회·관리할 비밀번호(4자 이상)를 직접 설정해 주세요.'
-              : '고객 상담차트 조회·수정·출력 기능을 이용하려면 관리자 비밀번호를 입력해 주세요.'}
+            고객 상담차트 조회·수정·출력 및 엑셀 다운로드를 이용하려면 등록된 관리자 Firebase 이메일과 비밀번호로 로그인해 주세요.
           </p>
 
           <div>
-            <label htmlFor="admin-password-input" className="block text-sm font-semibold text-ink mb-1.5">
-              {isSetup ? '새 관리자 비밀번호' : '비밀번호'}
+            <label htmlFor="admin-email-input" className="block text-sm font-semibold text-ink mb-1.5">
+              관리자 이메일
             </label>
             <input
-              id="admin-password-input"
-              type="password"
+              id="admin-email-input"
+              type="email"
               autoFocus
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={isSetup ? '4자 이상 입력' : '비밀번호 입력'}
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="admin@example.com"
               className="w-full min-h-[44px] px-3.5 py-2.5 rounded-lg border border-line-strong text-sm text-ink focus:border-brand transition-colors"
             />
           </div>
 
-          {isSetup && (
-            <div>
-              <label
-                htmlFor="admin-password-confirm"
-                className="block text-sm font-semibold text-ink mb-1.5"
-              >
-                비밀번호 확인
-              </label>
-              <input
-                id="admin-password-confirm"
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="동일한 비밀번호 다시 입력"
-                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-lg border border-line-strong text-sm text-ink focus:border-brand transition-colors"
-              />
-            </div>
-          )}
+          <div>
+            <label htmlFor="admin-password-input" className="block text-sm font-semibold text-ink mb-1.5">
+              비밀번호
+            </label>
+            <input
+              id="admin-password-input"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="비밀번호 입력"
+              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-lg border border-line-strong text-sm text-ink focus:border-brand transition-colors"
+            />
+          </div>
 
           {error && (
-            <p role="alert" className="text-xs font-medium text-brand bg-brand-soft px-3 py-2 rounded-lg">
+            <p role="alert" className="text-xs font-medium text-brand bg-brand-soft px-3 py-2 rounded-lg leading-relaxed">
               {error}
             </p>
           )}
@@ -143,7 +125,7 @@ export function AdminAuthModal({
               className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-brand text-white text-sm font-semibold hover:bg-brand-dark disabled:opacity-60 transition-colors whitespace-nowrap"
             >
               {isLoading && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-              {isSetup ? '설정하고 입장' : '로그인'}
+              로그인
             </button>
           </div>
         </form>

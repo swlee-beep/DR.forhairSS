@@ -15,7 +15,6 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  AdminStatusResponse,
   ConsultationFormData,
   ConsultationRecord,
 } from '../shared/chartSchema.ts';
@@ -41,27 +40,25 @@ import {
   updateConsultationInFirestore,
 } from '../lib/consultationsStore.ts';
 import { formatKoreanFirestoreError } from '../lib/firestoreError.ts';
+import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 'firebase/auth';
+import type { User } from 'firebase/auth';
+import { formatKoreanFirebaseAuthError } from '../lib/authErrors.ts';
 import {
   ApiError,
-  changeAdminPassword,
   downloadConsultationsExcel,
 } from '../utils/api.ts';
 import { ConsultationForm } from './ConsultationForm.tsx';
 import { PrintChartSheet } from './PrintChartSheet.tsx';
 
 interface AdminDashboardProps {
-  token: string;
-  adminMode: AdminStatusResponse['mode'];
-  onTokenChange: (nextToken: string) => void;
+  adminUser: User;
   onLogout: () => void;
   onBackToIntake: () => void;
   onActivePrintRecordChange: (record: ConsultationRecord | null) => void;
 }
 
 export function AdminDashboard({
-  token,
-  adminMode,
-  onTokenChange,
+  adminUser,
   onLogout,
   onBackToIntake,
   onActivePrintRecordChange,
@@ -311,7 +308,8 @@ export function AdminDashboard({
 
     setIsExporting(true);
     try {
-      await downloadConsultationsExcel(token, {
+      const idToken = await adminUser.getIdToken();
+      await downloadConsultationsExcel(idToken, {
         mode,
         q: mode === 'all' ? searchQuery : undefined,
         records: buildLeanExportRecords(targetRecords),
@@ -340,25 +338,30 @@ export function AdminDashboard({
   async function handlePasswordChange(event: FormEvent) {
     event.preventDefault();
     setPwError('');
-    if (!currentPassword.trim() || newPassword.trim().length < 4) {
-      setPwError('현재 비밀번호와 새 비밀번호(4자 이상)를 입력해 주세요.');
+    if (!currentPassword.trim() || newPassword.trim().length < 6) {
+      setPwError('현재 비밀번호와 새 비밀번호(6자 이상)를 입력해 주세요.');
       return;
     }
     if (newPassword.trim() !== confirmNewPassword.trim()) {
       setPwError('새 비밀번호 확인이 일치하지 않습니다.');
       return;
     }
+    if (!adminUser.email) {
+      setPwError('이메일 정보를 확인할 수 없어 비밀번호를 변경할 수 없습니다.');
+      return;
+    }
     setIsChangingPw(true);
     try {
-      const res = await changeAdminPassword(token, currentPassword.trim(), newPassword.trim());
-      onTokenChange(res.token);
+      const credential = EmailAuthProvider.credential(adminUser.email, currentPassword.trim());
+      await reauthenticateWithCredential(adminUser, credential);
+      await updatePassword(adminUser, newPassword.trim());
       setShowPasswordModal(false);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
       setToastMessage('관리자 비밀번호가 변경되었습니다.');
     } catch (err) {
-      setPwError(err instanceof Error ? err.message : '비밀번호 변경에 실패했습니다.');
+      setPwError(formatKoreanFirebaseAuthError(err));
     } finally {
       setIsChangingPw(false);
     }
@@ -379,6 +382,7 @@ export function AdminDashboard({
           <p className="mt-1 text-sm text-ink-secondary tabular-nums">
             닥터포헤어 성신여대점 · {searchQuery.trim() ? `전체 검색 결과 ${pagination.totalCount}건` : `전체 ${pagination.totalCount}건`}
             {pagination.totalPages > 1 && ` · ${pagination.page} / ${pagination.totalPages}페이지`}
+            {adminUser.email ? ` · ${adminUser.email}` : ''}
           </p>
         </div>
 
@@ -852,83 +856,69 @@ export function AdminDashboard({
               </button>
             </div>
 
-            {adminMode === 'env' ? (
-              <div className="p-6 space-y-4">
-                <p className="text-sm text-ink-secondary leading-relaxed">
-                  현재 관리자 비밀번호는 서버 환경변수(ADMIN_PASSWORD)로 설정되어 있습니다. 변경하려면 프로젝트 설정의 Secrets 패널에서 값을 수정해 주세요.
-                </p>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setShowPasswordModal(false)}
-                    className="min-h-[42px] px-5 py-2 rounded-lg bg-brand text-white text-sm font-semibold"
-                  >
-                    확인
-                  </button>
-                </div>
+            <form onSubmit={handlePasswordChange} className="p-6 space-y-4">
+              <div>
+                <label htmlFor="pw-current" className="block text-sm font-semibold text-ink mb-1.5">
+                  현재 비밀번호
+                </label>
+                <input
+                  id="pw-current"
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-lg border border-line-strong text-sm"
+                />
               </div>
-            ) : (
-              <form onSubmit={handlePasswordChange} className="p-6 space-y-4">
-                <div>
-                  <label htmlFor="pw-current" className="block text-sm font-semibold text-ink mb-1.5">
-                    현재 비밀번호
-                  </label>
-                  <input
-                    id="pw-current"
-                    type="password"
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 py-2 rounded-lg border border-line-strong text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="pw-new" className="block text-sm font-semibold text-ink mb-1.5">
-                    새 비밀번호 (4자 이상)
-                  </label>
-                  <input
-                    id="pw-new"
-                    type="password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 py-2 rounded-lg border border-line-strong text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="pw-confirm" className="block text-sm font-semibold text-ink mb-1.5">
-                    새 비밀번호 확인
-                  </label>
-                  <input
-                    id="pw-confirm"
-                    type="password"
-                    value={confirmNewPassword}
-                    onChange={(e) => setConfirmNewPassword(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 py-2 rounded-lg border border-line-strong text-sm"
-                  />
-                </div>
-                {pwError && (
-                  <p role="alert" className="text-xs font-medium text-brand bg-brand-soft px-3 py-2 rounded-lg">
-                    {pwError}
-                  </p>
-                )}
-                <div className="flex justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setShowPasswordModal(false)}
-                    className="min-h-[42px] px-4 py-2 rounded-lg border border-line-strong text-sm font-medium text-ink hover:bg-canvas"
-                  >
-                    취소
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={isChangingPw}
-                    className="min-h-[42px] inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-brand text-white text-sm font-semibold hover:bg-brand-dark disabled:opacity-60"
-                  >
-                    {isChangingPw && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-                    변경 저장
-                  </button>
-                </div>
-              </form>
-            )}
+              <div>
+                <label htmlFor="pw-new" className="block text-sm font-semibold text-ink mb-1.5">
+                  새 비밀번호 (6자 이상)
+                </label>
+                <input
+                  id="pw-new"
+                  type="password"
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-lg border border-line-strong text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="pw-confirm" className="block text-sm font-semibold text-ink mb-1.5">
+                  새 비밀번호 확인
+                </label>
+                <input
+                  id="pw-confirm"
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-lg border border-line-strong text-sm"
+                />
+              </div>
+              {pwError && (
+                <p role="alert" className="text-xs font-medium text-brand bg-brand-soft px-3 py-2 rounded-lg leading-relaxed">
+                  {pwError}
+                </p>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordModal(false)}
+                  className="min-h-[42px] px-4 py-2 rounded-lg border border-line-strong text-sm font-medium text-ink hover:bg-canvas"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={isChangingPw}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-brand text-white text-sm font-semibold hover:bg-brand-dark disabled:opacity-60"
+                >
+                  {isChangingPw && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                  변경 저장
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
