@@ -19,7 +19,7 @@ import type { ConsultationFormData, Gender } from './chartSchema.ts';
 
 const MAX_SHORT_TEXT = 120;
 const MAX_LONG_TEXT = 400;
-const MAX_SIGNATURE_BYTES = 500_000;
+const MAX_SIGNATURE_BYTES = 350_000;
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 
 function cleanString(value: unknown, maxLen: number = MAX_SHORT_TEXT): string {

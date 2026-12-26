@@ -191,7 +191,7 @@ function rowToRecord(row: Record<string, unknown>): ConsultationRecord {
   }
   const sanitized = sanitizeConsultationData(parsed);
   return {
-    id: Number(row.id),
+    id: String(row.id),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     data: sanitized,
@@ -246,7 +246,7 @@ export function listConsultations(
       visitPaths = [];
     }
     return {
-      id: Number(row.id),
+      id: String(row.id),
       name: String(row.name),
       gender: (row.gender === 'man' ? 'man' : 'woman') as 'man' | 'woman',
       phone: String(row.phone),
@@ -340,7 +340,7 @@ export function createConsultation(data: ConsultationFormData): ConsultationReco
       now
     );
 
-  const newId = Number(result.lastInsertRowid);
+  const newId = String(result.lastInsertRowid);
   return {
     id: newId,
     createdAt: now,
@@ -371,7 +371,7 @@ export function updateConsultation(id: number, data: ConsultationFormData): Cons
   );
 
   return {
-    id,
+    id: String(id),
     createdAt: String(existing.created_at),
     updatedAt: now,
     data,

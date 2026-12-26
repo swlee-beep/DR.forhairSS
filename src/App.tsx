@@ -8,7 +8,9 @@ import type {
   ConsultationRecord,
 } from './shared/chartSchema.ts';
 import { validateConsultationForSubmit } from './shared/validation.ts';
-import { ApiError, fetchAdminStatus, logoutAdmin, submitConsultation } from './utils/api.ts';
+import { createConsultationInFirestore } from './lib/consultationsStore.ts';
+import { formatKoreanFirestoreError } from './lib/firestoreError.ts';
+import { fetchAdminStatus, logoutAdmin } from './utils/api.ts';
 import { BRAND_ASSETS } from './utils/brandAssets.ts';
 import { AdminAuthModal } from './components/AdminAuthModal.tsx';
 import { AdminDashboard } from './components/AdminDashboard.tsx';
@@ -94,7 +96,7 @@ export default function App() {
     setFieldErrors({});
     setIsSubmitting(true);
     try {
-      const created = await submitConsultation(validation.data);
+      const created = await createConsultationInFirestore(validation.data);
       setCompletedInfo({
         name: created.name,
         createdAt: created.createdAt,
@@ -102,14 +104,7 @@ export default function App() {
       setView('complete');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
-      if (err instanceof ApiError && err.fieldErrors) {
-        setFieldErrors(err.fieldErrors);
-        setSubmitError(err.message);
-      } else {
-        setSubmitError(
-          err instanceof Error ? err.message : '저장 중 오류가 발생했습니다. 다시 시도해 주세요.'
-        );
-      }
+      setSubmitError(formatKoreanFirestoreError(err));
     } finally {
       setIsSubmitting(false);
     }

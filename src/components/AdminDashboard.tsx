@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ArrowLeft,
@@ -18,23 +18,33 @@ import type {
   AdminStatusResponse,
   ConsultationFormData,
   ConsultationRecord,
-  ConsultationSummary,
 } from '../shared/chartSchema.ts';
 import {
+  buildLeanExportRecords,
+  formatShortChartId,
+  toConsultationSummary,
+} from '../shared/firestoreMapper.ts';
+import {
   DEFAULT_PAGE_SIZE,
+  computePagination,
   getDisplayRange,
   getVisiblePageTokens,
 } from '../shared/pagination.ts';
-import type { PaginationMeta } from '../shared/pagination.ts';
-import { formatKoreanDateTime } from '../shared/validation.ts';
+import {
+  formatConsultationSearchMatch,
+  formatKoreanDateTime,
+} from '../shared/validation.ts';
+import {
+  deleteConsultationInFirestore,
+  getConsultationByIdFromFirestore,
+  subscribeConsultations,
+  updateConsultationInFirestore,
+} from '../lib/consultationsStore.ts';
+import { formatKoreanFirestoreError } from '../lib/firestoreError.ts';
 import {
   ApiError,
   changeAdminPassword,
-  deleteConsultationRecord,
   downloadConsultationsExcel,
-  fetchConsultationDetail,
-  fetchConsultations,
-  updateConsultationRecord,
 } from '../utils/api.ts';
 import { ConsultationForm } from './ConsultationForm.tsx';
 import { PrintChartSheet } from './PrintChartSheet.tsx';
@@ -58,17 +68,13 @@ export function AdminDashboard({
 }: AdminDashboardProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
-  const [pagination, setPagination] = useState<PaginationMeta>({
-    page: 1,
-    pageSize: DEFAULT_PAGE_SIZE,
-    totalCount: 0,
-    totalPages: 1,
-  });
-  const [items, setItems] = useState<ConsultationSummary[]>([]);
+  const [allRecords, setAllRecords] = useState<ConsultationRecord[]>([]);
   const [isLoadingList, setIsLoadingList] = useState(true);
   const [listError, setListError] = useState('');
+  const [listenerVersion, setListenerVersion] = useState(0);
 
-  const [selectedRecord, setSelectedRecord] = useState<ConsultationRecord | null>(null);
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+  const [fallbackRecord, setFallbackRecord] = useState<ConsultationRecord | null>(null);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState('');
 
@@ -81,7 +87,7 @@ export function AdminDashboard({
   const [deleteTarget, setDeleteTarget] = useState<ConsultationRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [isExporting, setIsExporting] = useState(false);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
 
@@ -92,6 +98,73 @@ export function AdminDashboard({
   const [pwError, setPwError] = useState('');
   const [isChangingPw, setIsChangingPw] = useState(false);
 
+  // Real-time Firestore listener for all consultation charts
+  useEffect(() => {
+    setIsLoadingList(true);
+    setListError('');
+    const unsubscribe = subscribeConsultations(
+      (records) => {
+        setAllRecords(records);
+        setIsLoadingList(false);
+        setListError('');
+        setSelectedIds((prev) => {
+          if (prev.size === 0) return prev;
+          const liveIds = new Set(records.map((r) => r.id));
+          let changed = false;
+          const next = new Set<string>();
+          prev.forEach((id) => {
+            if (liveIds.has(id)) {
+              next.add(id);
+            } else {
+              changed = true;
+            }
+          });
+          return changed ? next : prev;
+        });
+      },
+      (err) => {
+        setIsLoadingList(false);
+        setListError(formatKoreanFirestoreError(err));
+      }
+    );
+    return () => unsubscribe();
+  }, [listenerVersion]);
+
+  const filteredRecords = useMemo(() => {
+    if (!searchQuery.trim()) return allRecords;
+    return allRecords.filter((record) =>
+      formatConsultationSearchMatch(record.data.name, searchQuery)
+    );
+  }, [allRecords, searchQuery]);
+
+  const pagination = useMemo(
+    () => computePagination(filteredRecords.length, page, DEFAULT_PAGE_SIZE),
+    [filteredRecords.length, page]
+  );
+
+  useEffect(() => {
+    if (pagination.page !== page) {
+      setPage(pagination.page);
+    }
+  }, [pagination.page, page]);
+
+  const items = useMemo(
+    () =>
+      filteredRecords
+        .slice(pagination.offset, pagination.offset + pagination.pageSize)
+        .map(toConsultationSummary),
+    [filteredRecords, pagination.offset, pagination.pageSize]
+  );
+
+  // Derive active detail record from the live Firestore stream (falling back to fetched doc)
+  const selectedRecord = useMemo(() => {
+    if (!selectedRecordId) return null;
+    const liveMatch = allRecords.find((r) => r.id === selectedRecordId);
+    if (liveMatch) return liveMatch;
+    if (fallbackRecord && fallbackRecord.id === selectedRecordId) return fallbackRecord;
+    return null;
+  }, [selectedRecordId, allRecords, fallbackRecord]);
+
   const allOnPageSelected = items.length > 0 && items.every((item) => selectedIds.has(item.id));
   const someOnPageSelected = items.some((item) => selectedIds.has(item.id)) && !allOnPageSelected;
 
@@ -100,37 +173,6 @@ export function AdminDashboard({
       selectAllRef.current.indeterminate = someOnPageSelected;
     }
   }, [someOnPageSelected]);
-
-  const loadList = useCallback(
-    async (query: string, targetPage: number) => {
-      setIsLoadingList(true);
-      setListError('');
-      try {
-        const result = await fetchConsultations(token, query, targetPage, DEFAULT_PAGE_SIZE);
-        setItems(result.items);
-        setPagination(result.pagination);
-        if (result.pagination.page !== targetPage) {
-          setPage(result.pagination.page);
-        }
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          onLogout();
-          return;
-        }
-        setListError(err instanceof Error ? err.message : '상담 내역을 불러오지 못했습니다.');
-      } finally {
-        setIsLoadingList(false);
-      }
-    },
-    [token, onLogout]
-  );
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      loadList(searchQuery, page);
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [searchQuery, page, loadList]);
 
   useEffect(() => {
     onActivePrintRecordChange(selectedRecord);
@@ -143,21 +185,31 @@ export function AdminDashboard({
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
-  async function handleSelectRecord(id: number) {
-    setIsLoadingDetail(true);
+  async function handleSelectRecord(id: string) {
     setDetailError('');
     setIsEditing(false);
     setEditError('');
+
+    const existing = allRecords.find((r) => r.id === id);
+    if (existing) {
+      setSelectedRecordId(id);
+      setFallbackRecord(existing);
+      setEditDraft(existing.data);
+      return;
+    }
+
+    setIsLoadingDetail(true);
     try {
-      const record = await fetchConsultationDetail(token, id);
-      setSelectedRecord(record);
-      setEditDraft(record.data);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onLogout();
+      const record = await getConsultationByIdFromFirestore(id);
+      if (!record) {
+        setDetailError('해당 상담차트를 찾을 수 없습니다.');
         return;
       }
-      setDetailError(err instanceof Error ? err.message : '상세 차트를 불러오지 못했습니다.');
+      setSelectedRecordId(record.id);
+      setFallbackRecord(record);
+      setEditDraft(record.data);
+    } catch (err) {
+      setDetailError(formatKoreanFirestoreError(err));
     } finally {
       setIsLoadingDetail(false);
     }
@@ -175,18 +227,17 @@ export function AdminDashboard({
 
     setIsSaving(true);
     try {
-      const updated = await updateConsultationRecord(token, selectedRecord.id, editDraft);
-      setSelectedRecord(updated);
+      const updated = await updateConsultationInFirestore(
+        selectedRecord.id,
+        editDraft,
+        selectedRecord.createdAt
+      );
+      setFallbackRecord(updated);
       setEditDraft(updated.data);
       setIsEditing(false);
       setToastMessage('상담차트 수정 내용이 저장되었습니다.');
-      await loadList(searchQuery, page);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onLogout();
-        return;
-      }
-      setEditError(err instanceof Error ? err.message : '수정 내용을 저장하지 못했습니다.');
+      setEditError(formatKoreanFirestoreError(err));
     } finally {
       setIsSaving(false);
     }
@@ -197,7 +248,7 @@ export function AdminDashboard({
     setIsDeleting(true);
     try {
       const deletedId = deleteTarget.id;
-      await deleteConsultationRecord(token, deletedId);
+      await deleteConsultationInFirestore(deletedId);
       setSelectedIds((prev) => {
         if (!prev.has(deletedId)) return prev;
         const next = new Set(prev);
@@ -205,17 +256,13 @@ export function AdminDashboard({
         return next;
       });
       setDeleteTarget(null);
-      setSelectedRecord(null);
+      setSelectedRecordId(null);
+      setFallbackRecord(null);
       setEditDraft(null);
       setIsEditing(false);
       setToastMessage('상담차트가 삭제되었습니다.');
-      await loadList(searchQuery, page);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onLogout();
-        return;
-      }
-      setDetailError(err instanceof Error ? err.message : '삭제하지 못했습니다.');
+      setDetailError(formatKoreanFirestoreError(err));
       setDeleteTarget(null);
     } finally {
       setIsDeleting(false);
@@ -234,7 +281,7 @@ export function AdminDashboard({
     });
   }
 
-  function toggleSelectRow(id: number) {
+  function toggleSelectRow(id: string) {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) {
@@ -248,24 +295,33 @@ export function AdminDashboard({
 
   async function handleExportExcel(mode: 'all' | 'selected') {
     setDetailError('');
-    if (mode === 'selected' && selectedIds.size === 0) {
-      setDetailError('다운로드할 고객을 먼저 선택해 주세요.');
+    const targetRecords =
+      mode === 'selected'
+        ? allRecords.filter((record) => selectedIds.has(record.id))
+        : filteredRecords;
+
+    if (targetRecords.length === 0) {
+      setDetailError(
+        mode === 'selected'
+          ? '다운로드할 고객을 먼저 선택해 주세요.'
+          : '내보낼 상담차트 데이터가 없습니다.'
+      );
       return;
     }
+
     setIsExporting(true);
     try {
-      const ids = mode === 'selected' ? Array.from(selectedIds) : undefined;
       await downloadConsultationsExcel(token, {
         mode,
-        ids,
         q: mode === 'all' ? searchQuery : undefined,
+        records: buildLeanExportRecords(targetRecords),
       });
       if (mode === 'selected') {
-        setToastMessage(`선택한 고객 ${selectedIds.size}건의 엑셀 파일이 다운로드되었습니다.`);
+        setToastMessage(`선택한 고객 ${targetRecords.length}건의 엑셀 파일이 다운로드되었습니다.`);
       } else {
         const label = searchQuery.trim()
-          ? `검색 결과 ${pagination.totalCount}건`
-          : `전체 ${pagination.totalCount}건`;
+          ? `검색 결과 ${targetRecords.length}건`
+          : `전체 ${targetRecords.length}건`;
         setToastMessage(`${label}의 엑셀 파일이 다운로드되었습니다.`);
       }
     } catch (err) {
@@ -382,7 +438,8 @@ export function AdminDashboard({
             <button
               type="button"
               onClick={() => {
-                setSelectedRecord(null);
+                setSelectedRecordId(null);
+                setFallbackRecord(null);
                 setIsEditing(false);
                 setEditError('');
               }}
@@ -428,8 +485,8 @@ export function AdminDashboard({
             </div>
           </div>
 
-          <div className="text-xs text-ink-muted px-1 tabular-nums">
-            차트 번호 #{selectedRecord.id} · 최초 작성: {formatKoreanDateTime(selectedRecord.createdAt)} · 최근 수정: {formatKoreanDateTime(selectedRecord.updatedAt)}
+          <div className="text-xs text-ink-muted px-1 tabular-nums" title={selectedRecord.id}>
+            차트 번호 #{formatShortChartId(selectedRecord.id)} · 최초 작성: {formatKoreanDateTime(selectedRecord.createdAt)} · 최근 수정: {formatKoreanDateTime(selectedRecord.updatedAt)}
           </div>
 
           {isEditing && editDraft ? (
@@ -526,7 +583,7 @@ export function AdminDashboard({
                 <p className="text-sm font-medium text-brand">{listError}</p>
                 <button
                   type="button"
-                  onClick={() => loadList(searchQuery, page)}
+                  onClick={() => setListenerVersion((v) => v + 1)}
                   className="mt-4 min-h-[40px] px-4 py-2 rounded-lg border border-line-strong text-sm font-medium text-ink hover:bg-canvas"
                 >
                   다시 시도
@@ -607,7 +664,12 @@ export function AdminDashboard({
                                 className="w-4 h-4 rounded border-line-strong text-clinic-navy focus:ring-clinic-navy cursor-pointer align-middle"
                               />
                             </td>
-                            <td className="py-3.5 px-4 text-ink-muted tabular-nums">#{item.id}</td>
+                            <td
+                              className="py-3.5 px-4 text-ink-muted tabular-nums font-mono text-xs"
+                              title={item.id}
+                            >
+                              #{formatShortChartId(item.id)}
+                            </td>
                             <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
                               {formatKoreanDateTime(item.createdAt)}
                             </td>
@@ -742,7 +804,7 @@ export function AdminDashboard({
               상담차트를 삭제할까요?
             </h2>
             <p className="text-sm text-ink-secondary leading-relaxed">
-              <span className="font-semibold text-ink">{deleteTarget.data.name}</span> 님의 상담차트(#{deleteTarget.id})는 삭제 후 복구할 수 없습니다.
+              <span className="font-semibold text-ink">{deleteTarget.data.name}</span> 님의 상담차트(#{formatShortChartId(deleteTarget.id)})는 삭제 후 복구할 수 없습니다.
             </p>
             <div className="flex items-center justify-end gap-2 pt-2">
               <button

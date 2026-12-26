@@ -159,7 +159,7 @@ function parseDownloadFilename(contentDisposition: string | null): string {
 
 export async function downloadConsultationsExcel(
   token: string,
-  options: { mode: 'all' | 'selected'; ids?: number[]; q?: string }
+  options: { mode: 'all' | 'selected'; records?: ConsultationRecord[]; q?: string }
 ): Promise<{ filename: string }> {
   const response = await fetch('/api/consultations/export', {
     method: 'POST',

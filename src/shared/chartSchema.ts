@@ -193,14 +193,14 @@ export interface ConsultationFormData {
 }
 
 export interface ConsultationRecord {
-  id: number;
+  id: string;
   createdAt: string;
   updatedAt: string;
   data: ConsultationFormData;
 }
 
 export interface ConsultationSummary {
-  id: number;
+  id: string;
   name: string;
   gender: Gender;
   phone: string;

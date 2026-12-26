@@ -1,0 +1,38 @@
+rules_version = '2';
+
+// 닥터포헤어(Dr.FORHAIR) 성신여대점 상담차트 — 참고용 Firestore 보안 규칙
+// ※ Firebase 콘솔(drforhair-chart > Firestore Database > Rules)에 붙여넣기 전에
+//    운영 환경에 맞게 반드시 검토해 주세요.
+// ※ 주의: 고객이 로그인 없이 차트를 제출하고, 관리자가 별도 비밀번호 모드로 조회/수정/삭제하는 구조에서는
+//    아래 규칙이 기본 필드 검증만 수행합니다. 외부 공개 운영 시에는 Firebase Authentication(관리자 계정)을
+//    연동해 read / update / delete 권한을 관리자 UID 또는 이메일로 제한하는 것을 강력히 권장합니다.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isValidConsultationFields(d) {
+      return d.gender in ['man', 'woman']
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 80
+        && d.phone is string && d.phone.size() >= 1 && d.phone.size() <= 40
+        && d.consentAgreed is bool
+        && d.visitPaths is list && d.visitPaths.size() <= 10
+        && d.data is map;
+    }
+
+    match /consultations/{chartId} {
+      // 신규 고객 상담차트 제출 (동의 필수)
+      allow create: if isValidConsultationFields(request.resource.data)
+        && request.resource.data.consentAgreed == true;
+
+      // TODO (보안 강화 권장): Firebase Auth 관리자 계정 연동 후
+      // allow read, update, delete: if request.auth != null && request.auth.token.email == 'ADMIN_EMAIL';
+      allow read: if true;
+      allow update: if isValidConsultationFields(request.resource.data);
+      allow delete: if true;
+    }
+
+    // 연결 확인용 경로 및 그 외 모든 경로 기본 차단
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

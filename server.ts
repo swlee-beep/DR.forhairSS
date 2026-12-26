@@ -46,7 +46,7 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 app.set('trust proxy', true);
 app.disable('x-powered-by');
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '4mb' }));
 
 // Baseline security headers (avoid X-Frame-Options so AI Studio iframe preview works)
 app.use((_req, res, next) => {
@@ -218,14 +218,46 @@ function getSeoulDateStamp(): string {
   return `${y}-${m}-${d}`;
 }
 
-// Admin: Export consultation charts (bulk/search or selected rows) to Excel (.xlsx)
+// Admin: Export consultation charts (Firestore records or legacy SQLite fallback) to Excel (.xlsx)
 app.post('/api/consultations/export', requireAdminAuth, async (req, res) => {
   try {
     const mode = req.body?.mode === 'selected' ? 'selected' : 'all';
     const rawQuery = typeof req.body?.q === 'string' ? req.body.q : '';
 
     let records;
-    if (mode === 'selected') {
+    if (Array.isArray(req.body?.records)) {
+      if (req.body.records.length === 0) {
+        res.status(400).json({ error: '내보낼 상담차트 데이터가 없습니다.' });
+        return;
+      }
+      if (req.body.records.length > MAX_EXPORT_SELECTED_IDS) {
+        res.status(400).json({
+          error: `엑셀 다운로드는 한 번에 최대 ${MAX_EXPORT_SELECTED_IDS}건까지 가능합니다.`,
+        });
+        return;
+      }
+      records = req.body.records
+        .filter((item: unknown): item is Record<string, unknown> => !!item && typeof item === 'object')
+        .map((item: Record<string, unknown>) => {
+          const rawData =
+            item.data && typeof item.data === 'object'
+              ? (item.data as Record<string, unknown>)
+              : {};
+          const sanitized = sanitizeConsultationData(rawData);
+          // Preserve lean signature status markers sent by the Firestore client
+          sanitized.consentSignature =
+            rawData.consentSignature === 'signed' || sanitized.consentSignature ? 'signed' : '';
+          sanitized.paymentSignature =
+            rawData.paymentSignature === 'signed' || sanitized.paymentSignature ? 'signed' : '';
+
+          const id = typeof item.id === 'string' ? item.id.slice(0, 128) : String(item.id ?? '');
+          const createdAt =
+            typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString();
+          const updatedAt = typeof item.updatedAt === 'string' ? item.updatedAt : createdAt;
+
+          return { id, createdAt, updatedAt, data: sanitized };
+        });
+    } else if (mode === 'selected') {
       if (!Array.isArray(req.body?.ids)) {
         res.status(400).json({ error: '선택할 상담차트 목록 형식이 올바르지 않습니다.' });
         return;

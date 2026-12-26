@@ -35,14 +35,14 @@ test('buildRowValues maps consultation fields including Woman-only fields and pa
   data.consentSignature = 'data:image/png;base64,abc';
 
   const row = buildRowValues({
-    id: 7,
+    id: 'doc-7',
     createdAt: '2026-12-26T01:00:00.000Z',
     updatedAt: '2026-12-26T02:00:00.000Z',
     data,
   });
 
   const byKey = Object.fromEntries(EXPORT_COLUMNS.map((col, idx) => [col.key, row[idx]]));
-  assert.equal(byKey.id, '7');
+  assert.equal(byKey.id, 'doc-7');
   assert.equal(byKey.gender, '여성');
   assert.equal(byKey.consentAgreed, '동의');
   assert.equal(byKey.consentSigned, '서명완료');
@@ -62,7 +62,7 @@ test('buildConsultationWorkbook produces a valid readable .xlsx buffer with Kore
 
   const buffer = await buildConsultationWorkbook([
     {
-      id: 1,
+      id: 'doc-1',
       createdAt: '2026-12-26T01:00:00.000Z',
       updatedAt: '2026-12-26T01:00:00.000Z',
       data,
