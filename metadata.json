@@ -1,0 +1,6 @@
+{
+  "name": "닥터포헤어 성신여대점 디지털 고객 상담차트",
+  "description": "닥터포헤어(Dr.FORHAIR) 성신여대점 두피모발관리센터 신규 고객 상담차트 작성 및 관리자 조회·수정·출력 시스템",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

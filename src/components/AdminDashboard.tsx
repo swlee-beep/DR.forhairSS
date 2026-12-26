@@ -1,0 +1,618 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
+import {
+  ArrowLeft,
+  KeyRound,
+  Loader2,
+  LogOut,
+  Pencil,
+  Printer,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  AdminStatusResponse,
+  ConsultationFormData,
+  ConsultationRecord,
+  ConsultationSummary,
+} from '../shared/chartSchema.ts';
+import { formatKoreanDateTime } from '../shared/validation.ts';
+import {
+  ApiError,
+  changeAdminPassword,
+  deleteConsultationRecord,
+  fetchConsultationDetail,
+  fetchConsultations,
+  updateConsultationRecord,
+} from '../utils/api.ts';
+import { ConsultationForm } from './ConsultationForm.tsx';
+import { PrintChartSheet } from './PrintChartSheet.tsx';
+
+interface AdminDashboardProps {
+  token: string;
+  adminMode: AdminStatusResponse['mode'];
+  onTokenChange: (nextToken: string) => void;
+  onLogout: () => void;
+  onBackToIntake: () => void;
+  onActivePrintRecordChange: (record: ConsultationRecord | null) => void;
+}
+
+export function AdminDashboard({
+  token,
+  adminMode,
+  onTokenChange,
+  onLogout,
+  onBackToIntake,
+  onActivePrintRecordChange,
+}: AdminDashboardProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [items, setItems] = useState<ConsultationSummary[]>([]);
+  const [isLoadingList, setIsLoadingList] = useState(true);
+  const [listError, setListError] = useState('');
+
+  const [selectedRecord, setSelectedRecord] = useState<ConsultationRecord | null>(null);
+  const [isLoadingDetail, setIsLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState('');
+
+  const [isEditing, setIsEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState<ConsultationFormData | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [editError, setEditError] = useState('');
+  const [toastMessage, setToastMessage] = useState('');
+
+  const [deleteTarget, setDeleteTarget] = useState<ConsultationRecord | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [pwError, setPwError] = useState('');
+  const [isChangingPw, setIsChangingPw] = useState(false);
+
+  const loadList = useCallback(
+    async (query: string) => {
+      setIsLoadingList(true);
+      setListError('');
+      try {
+        const result = await fetchConsultations(token, query);
+        setItems(result);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          onLogout();
+          return;
+        }
+        setListError(err instanceof Error ? err.message : '상담 내역을 불러오지 못했습니다.');
+      } finally {
+        setIsLoadingList(false);
+      }
+    },
+    [token, onLogout]
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      loadList(searchQuery);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, loadList]);
+
+  useEffect(() => {
+    onActivePrintRecordChange(selectedRecord);
+    return () => onActivePrintRecordChange(null);
+  }, [selectedRecord, onActivePrintRecordChange]);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToastMessage(''), 3000);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
+
+  async function handleSelectRecord(id: number) {
+    setIsLoadingDetail(true);
+    setDetailError('');
+    setIsEditing(false);
+    setEditError('');
+    try {
+      const record = await fetchConsultationDetail(token, id);
+      setSelectedRecord(record);
+      setEditDraft(record.data);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onLogout();
+        return;
+      }
+      setDetailError(err instanceof Error ? err.message : '상세 차트를 불러오지 못했습니다.');
+    } finally {
+      setIsLoadingDetail(false);
+    }
+  }
+
+  async function handleSaveEdit(event: FormEvent) {
+    event.preventDefault();
+    if (!selectedRecord || !editDraft) return;
+    setEditError('');
+
+    if (!editDraft.name.trim() || !editDraft.phone.trim()) {
+      setEditError('성명과 연락처는 필수 입력 항목입니다.');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const updated = await updateConsultationRecord(token, selectedRecord.id, editDraft);
+      setSelectedRecord(updated);
+      setEditDraft(updated.data);
+      setIsEditing(false);
+      setToastMessage('상담차트 수정 내용이 저장되었습니다.');
+      await loadList(searchQuery);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onLogout();
+        return;
+      }
+      setEditError(err instanceof Error ? err.message : '수정 내용을 저장하지 못했습니다.');
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      await deleteConsultationRecord(token, deleteTarget.id);
+      setDeleteTarget(null);
+      setSelectedRecord(null);
+      setEditDraft(null);
+      setIsEditing(false);
+      setToastMessage('상담차트가 삭제되었습니다.');
+      await loadList(searchQuery);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onLogout();
+        return;
+      }
+      setDetailError(err instanceof Error ? err.message : '삭제하지 못했습니다.');
+      setDeleteTarget(null);
+    } finally {
+      setIsDeleting(false);
+    }
+  }
+
+  async function handlePasswordChange(event: FormEvent) {
+    event.preventDefault();
+    setPwError('');
+    if (!currentPassword.trim() || newPassword.trim().length < 4) {
+      setPwError('현재 비밀번호와 새 비밀번호(4자 이상)를 입력해 주세요.');
+      return;
+    }
+    if (newPassword.trim() !== confirmNewPassword.trim()) {
+      setPwError('새 비밀번호 확인이 일치하지 않습니다.');
+      return;
+    }
+    setIsChangingPw(true);
+    try {
+      const res = await changeAdminPassword(token, currentPassword.trim(), newPassword.trim());
+      onTokenChange(res.token);
+      setShowPasswordModal(false);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setToastMessage('관리자 비밀번호가 변경되었습니다.');
+    } catch (err) {
+      setPwError(err instanceof Error ? err.message : '비밀번호 변경에 실패했습니다.');
+    } finally {
+      setIsChangingPw(false);
+    }
+  }
+
+  function handlePrint() {
+    window.print();
+  }
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 no-print">
+      {/* Toolbar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 mb-6 border-b border-line">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-ink tracking-tight">
+            상담차트 관리
+          </h1>
+          <p className="mt-1 text-sm text-ink-secondary tabular-nums">
+            닥터포헤어 성신여대점 · 총 {items.length}건 조회됨
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onBackToIntake}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-line-strong bg-white text-xs sm:text-sm font-medium text-ink hover:bg-canvas transition-colors whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            작성 화면
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPwError('');
+              setShowPasswordModal(true);
+            }}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-line-strong bg-white text-xs sm:text-sm font-medium text-ink hover:bg-canvas transition-colors whitespace-nowrap shrink-0"
+          >
+            <KeyRound className="w-4 h-4" aria-hidden="true" />
+            비밀번호 변경
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-line-strong bg-white text-xs sm:text-sm font-medium text-ink-secondary hover:text-brand hover:border-brand/40 transition-colors whitespace-nowrap shrink-0"
+          >
+            <LogOut className="w-4 h-4" aria-hidden="true" />
+            로그아웃
+          </button>
+        </div>
+      </div>
+
+      {toastMessage && (
+        <div
+          role="status"
+          className="mb-5 rounded-xl border border-clinic-navy/25 bg-clinic-navy-soft px-4 py-3 text-sm font-medium text-clinic-navy"
+        >
+          {toastMessage}
+        </div>
+      )}
+
+      {detailError && (
+        <div
+          role="alert"
+          className="mb-5 rounded-xl border border-brand/40 bg-brand-soft px-4 py-3 text-sm font-medium text-brand-dark"
+        >
+          {detailError}
+        </div>
+      )}
+
+      {/* Detail / Edit View */}
+      {selectedRecord ? (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-line rounded-xl px-4 py-3.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRecord(null);
+                setIsEditing(false);
+                setEditError('');
+              }}
+              className="min-h-[40px] inline-flex items-center gap-1.5 text-sm font-semibold text-ink hover:text-brand transition-colors self-start whitespace-nowrap"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              목록으로 돌아가기
+            </button>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {!isEditing && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditDraft(selectedRecord.data);
+                      setEditError('');
+                      setIsEditing(true);
+                    }}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-line-strong bg-white text-sm font-medium text-ink hover:bg-canvas transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Pencil className="w-4 h-4" aria-hidden="true" />
+                    수정
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTarget(selectedRecord)}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-line-strong bg-white text-sm font-medium text-brand hover:bg-brand-soft hover:border-brand/40 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    삭제
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePrint}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-brand text-white text-sm font-semibold hover:bg-brand-dark transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Printer className="w-4 h-4" aria-hidden="true" />
+                    PDF 저장 / 인쇄
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="text-xs text-ink-muted px-1 tabular-nums">
+            차트 번호 #{selectedRecord.id} · 최초 작성: {formatKoreanDateTime(selectedRecord.createdAt)} · 최근 수정: {formatKoreanDateTime(selectedRecord.updatedAt)}
+          </div>
+
+          {isEditing && editDraft ? (
+            <ConsultationForm
+              value={editDraft}
+              onChange={setEditDraft}
+              onSubmit={handleSaveEdit}
+              submitError={editError}
+              isSubmitting={isSaving}
+              mode="admin"
+              onCancel={() => {
+                setEditDraft(selectedRecord.data);
+                setEditError('');
+                setIsEditing(false);
+              }}
+            />
+          ) : (
+            <PrintChartSheet record={selectedRecord} />
+          )}
+        </div>
+      ) : (
+        /* List & Search View */
+        <div className="space-y-5">
+          <div className="relative max-w-md">
+            <Search
+              className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              aria-label="고객 이름 검색"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="고객 이름 검색 (일부 글자 입력 가능)"
+              className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl border border-line-strong bg-white text-sm text-ink placeholder:text-ink-muted focus:border-brand transition-colors"
+            />
+          </div>
+
+          <div className="bg-white border border-line rounded-xl overflow-hidden">
+            {listError ? (
+              <div className="p-8 text-center">
+                <p className="text-sm font-medium text-brand">{listError}</p>
+                <button
+                  type="button"
+                  onClick={() => loadList(searchQuery)}
+                  className="mt-4 min-h-[40px] px-4 py-2 rounded-lg border border-line-strong text-sm font-medium text-ink hover:bg-canvas"
+                >
+                  다시 시도
+                </button>
+              </div>
+            ) : isLoadingList ? (
+              <div className="p-12 flex items-center justify-center gap-2.5 text-sm text-ink-muted">
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                상담 내역을 불러오는 중입니다...
+              </div>
+            ) : items.length === 0 ? (
+              <div className="p-12 text-center">
+                <p className="text-sm font-semibold text-ink">
+                  {searchQuery.trim()
+                    ? `'${searchQuery.trim()}' 검색 결과가 없습니다.`
+                    : '등록된 고객 상담차트가 없습니다.'}
+                </p>
+                <p className="mt-1.5 text-xs text-ink-muted">
+                  {searchQuery.trim()
+                    ? '다른 이름으로 검색하거나 검색어를 지워 전체 목록을 확인하세요.'
+                    : '신규 고객이 상담차트를 제출하면 이곳에 최신순으로 표시됩니다.'}
+                </p>
+                {searchQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="mt-4 min-h-[40px] px-4 py-2 rounded-lg border border-line-strong text-sm font-medium text-ink hover:bg-canvas"
+                  >
+                    전체 목록 보기
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[700px]">
+                  <thead>
+                    <tr className="border-b border-line bg-canvas/70 text-xs font-semibold text-ink-secondary">
+                      <th className="py-3 px-4 w-16">번호</th>
+                      <th className="py-3 px-4">작성일시</th>
+                      <th className="py-3 px-4">고객명</th>
+                      <th className="py-3 px-4 w-20">구분</th>
+                      <th className="py-3 px-4">연락처</th>
+                      <th className="py-3 px-4">방문경로</th>
+                      <th className="py-3 px-4">케어 프로그램</th>
+                      <th className="py-3 px-4 text-right w-24">관리</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line text-sm">
+                    {items.map((item) => (
+                      <tr
+                        key={item.id}
+                        className="hover:bg-canvas/60 transition-colors"
+                      >
+                        <td className="py-3.5 px-4 text-ink-muted tabular-nums">#{item.id}</td>
+                        <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
+                          {formatKoreanDateTime(item.createdAt)}
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold text-ink">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectRecord(item.id)}
+                            className="hover:text-brand hover:underline underline-offset-2 text-left"
+                          >
+                            {item.name}
+                          </button>
+                        </td>
+                        <td className="py-3.5 px-4 text-ink-secondary">
+                          {item.gender === 'woman' ? '여성' : '남성'}
+                        </td>
+                        <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
+                          {item.phone}
+                        </td>
+                        <td className="py-3.5 px-4 text-ink-secondary max-w-[180px] truncate">
+                          {item.visitPaths.length > 0 ? item.visitPaths.join(' · ') : '-'}
+                        </td>
+                        <td className="py-3.5 px-4 text-ink-secondary max-w-[200px] truncate">
+                          {item.programName || '-'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectRecord(item.id)}
+                            disabled={isLoadingDetail}
+                            className="min-h-[34px] px-3 py-1 rounded-lg border border-line-strong text-xs font-semibold text-ink hover:border-brand hover:text-brand transition-colors whitespace-nowrap"
+                          >
+                            상세보기
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-modal-title"
+        >
+          <div className="w-full max-w-sm bg-white border border-line rounded-2xl p-6 space-y-4">
+            <h2 id="delete-modal-title" className="text-base font-bold text-ink">
+              상담차트를 삭제할까요?
+            </h2>
+            <p className="text-sm text-ink-secondary leading-relaxed">
+              <span className="font-semibold text-ink">{deleteTarget.data.name}</span> 님의 상담차트(#{deleteTarget.id})는 삭제 후 복구할 수 없습니다.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={isDeleting}
+                className="min-h-[42px] px-4 py-2 rounded-lg border border-line-strong text-sm font-medium text-ink hover:bg-canvas"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={isDeleting}
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand text-white text-sm font-semibold hover:bg-brand-dark disabled:opacity-60"
+              >
+                {isDeleting && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                삭제하기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Password Change Modal */}
+      {showPasswordModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pw-modal-title"
+        >
+          <div className="w-full max-w-md bg-white border border-line rounded-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-line">
+              <h2 id="pw-modal-title" className="text-base font-bold text-ink">
+                관리자 비밀번호 변경
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowPasswordModal(false)}
+                aria-label="닫기"
+                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-ink-muted hover:bg-canvas"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {adminMode === 'env' ? (
+              <div className="p-6 space-y-4">
+                <p className="text-sm text-ink-secondary leading-relaxed">
+                  현재 관리자 비밀번호는 서버 환경변수(ADMIN_PASSWORD)로 설정되어 있습니다. 변경하려면 프로젝트 설정의 Secrets 패널에서 값을 수정해 주세요.
+                </p>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowPasswordModal(false)}
+                    className="min-h-[42px] px-5 py-2 rounded-lg bg-brand text-white text-sm font-semibold"
+                  >
+                    확인
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handlePasswordChange} className="p-6 space-y-4">
+                <div>
+                  <label htmlFor="pw-current" className="block text-sm font-semibold text-ink mb-1.5">
+                    현재 비밀번호
+                  </label>
+                  <input
+                    id="pw-current"
+                    type="password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-lg border border-line-strong text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pw-new" className="block text-sm font-semibold text-ink mb-1.5">
+                    새 비밀번호 (4자 이상)
+                  </label>
+                  <input
+                    id="pw-new"
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-lg border border-line-strong text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pw-confirm" className="block text-sm font-semibold text-ink mb-1.5">
+                    새 비밀번호 확인
+                  </label>
+                  <input
+                    id="pw-confirm"
+                    type="password"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-lg border border-line-strong text-sm"
+                  />
+                </div>
+                {pwError && (
+                  <p role="alert" className="text-xs font-medium text-brand bg-brand-soft px-3 py-2 rounded-lg">
+                    {pwError}
+                  </p>
+                )}
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowPasswordModal(false)}
+                    className="min-h-[42px] px-4 py-2 rounded-lg border border-line-strong text-sm font-medium text-ink hover:bg-canvas"
+                  >
+                    취소
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isChangingPw}
+                    className="min-h-[42px] inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-brand text-white text-sm font-semibold hover:bg-brand-dark disabled:opacity-60"
+                  >
+                    {isChangingPw && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                    변경 저장
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
