@@ -1,4 +1,4 @@
-import { CheckCircle2, RotateCcw } from 'lucide-react';
+import { CheckCircle2 } from 'lucide-react';
 import { formatKoreanDateTime } from '../shared/validation.ts';
 
 interface CompletionScreenProps {
@@ -35,10 +35,9 @@ export function CompletionScreen({
         <button
           type="button"
           onClick={onReset}
-          className="mt-8 w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-2 px-8 py-3 rounded-xl bg-brand text-white text-sm font-semibold hover:bg-brand-dark transition-colors whitespace-nowrap"
+          className="mt-8 w-full sm:w-auto min-w-[140px] min-h-[48px] inline-flex items-center justify-center px-10 py-3 rounded-xl bg-brand text-white text-sm font-semibold hover:bg-brand-dark transition-colors whitespace-nowrap"
         >
-          <RotateCcw className="w-4 h-4" aria-hidden="true" />
-          다음 고객 작성하기
+          확인
         </button>
       </div>
     </section>
