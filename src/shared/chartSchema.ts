@@ -216,6 +216,16 @@ export interface AdminStatusResponse {
   mode: 'env' | 'configured' | 'setup_required';
 }
 
+export interface PaginatedConsultationsResponse {
+  items: ConsultationSummary[];
+  pagination: {
+    page: number;
+    pageSize: number;
+    totalCount: number;
+    totalPages: number;
+  };
+}
+
 export function getTodayDateParts(date: Date = new Date()): {
   year: string;
   month: string;

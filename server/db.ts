@@ -5,8 +5,9 @@ import { createEmptyChart } from '../src/shared/chartSchema.ts';
 import type {
   ConsultationFormData,
   ConsultationRecord,
-  ConsultationSummary,
+  PaginatedConsultationsResponse,
 } from '../src/shared/chartSchema.ts';
+import { DEFAULT_PAGE_SIZE, computePagination } from '../src/shared/pagination.ts';
 import { sanitizeConsultationData } from '../src/shared/validation.ts';
 
 const defaultDbPath = path.resolve(process.cwd(), 'data', 'drforhair.db');
@@ -197,26 +198,44 @@ function rowToRecord(row: Record<string, unknown>): ConsultationRecord {
   };
 }
 
-export function listConsultations(searchQuery: string = ''): ConsultationSummary[] {
+export function listConsultations(
+  searchQuery: string = '',
+  requestedPage: number = 1,
+  pageSize: number = DEFAULT_PAGE_SIZE
+): PaginatedConsultationsResponse {
   const trimmed = searchQuery.trim();
+  const likePattern = `%${trimmed}%`;
+
+  // Always count and filter across ALL stored records in SQLite (never current page only)
+  const countRow = trimmed
+    ? db
+        .prepare(`SELECT COUNT(*) AS total FROM consultations WHERE name LIKE ?`)
+        .get(likePattern)
+    : db.prepare(`SELECT COUNT(*) AS total FROM consultations`).get();
+
+  const totalCount = Number(countRow?.total ?? 0);
+  const pagination = computePagination(totalCount, requestedPage, pageSize);
+
   const rows = trimmed
     ? db
         .prepare(
           `SELECT id, gender, name, phone, birth_date, consent_agreed, program_name, payload_json, created_at, updated_at
            FROM consultations
            WHERE name LIKE ?
-           ORDER BY created_at DESC, id DESC`
+           ORDER BY created_at DESC, id DESC
+           LIMIT ? OFFSET ?`
         )
-        .all(`%${trimmed}%`)
+        .all(likePattern, pagination.pageSize, pagination.offset)
     : db
         .prepare(
           `SELECT id, gender, name, phone, birth_date, consent_agreed, program_name, payload_json, created_at, updated_at
            FROM consultations
-           ORDER BY created_at DESC, id DESC`
+           ORDER BY created_at DESC, id DESC
+           LIMIT ? OFFSET ?`
         )
-        .all();
+        .all(pagination.pageSize, pagination.offset);
 
-  return rows.map((row) => {
+  const items = rows.map((row) => {
     let visitPaths: string[] = [];
     try {
       const parsed = JSON.parse(String(row.payload_json ?? '{}')) as { visitPaths?: unknown };
@@ -229,7 +248,7 @@ export function listConsultations(searchQuery: string = ''): ConsultationSummary
     return {
       id: Number(row.id),
       name: String(row.name),
-      gender: row.gender === 'man' ? 'man' : 'woman',
+      gender: (row.gender === 'man' ? 'man' : 'woman') as 'man' | 'woman',
       phone: String(row.phone),
       birthDate: String(row.birth_date ?? ''),
       consentAgreed: Number(row.consent_agreed) === 1,
@@ -239,6 +258,16 @@ export function listConsultations(searchQuery: string = ''): ConsultationSummary
       updatedAt: String(row.updated_at),
     };
   });
+
+  return {
+    items,
+    pagination: {
+      page: pagination.page,
+      pageSize: pagination.pageSize,
+      totalCount: pagination.totalCount,
+      totalPages: pagination.totalPages,
+    },
+  };
 }
 
 export function getConsultationById(id: number): ConsultationRecord | null {

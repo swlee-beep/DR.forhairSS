@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   KeyRound,
   Loader2,
   LogOut,
@@ -17,6 +19,12 @@ import type {
   ConsultationRecord,
   ConsultationSummary,
 } from '../shared/chartSchema.ts';
+import {
+  DEFAULT_PAGE_SIZE,
+  getDisplayRange,
+  getVisiblePageTokens,
+} from '../shared/pagination.ts';
+import type { PaginationMeta } from '../shared/pagination.ts';
 import { formatKoreanDateTime } from '../shared/validation.ts';
 import {
   ApiError,
@@ -47,6 +55,13 @@ export function AdminDashboard({
   onActivePrintRecordChange,
 }: AdminDashboardProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    pageSize: DEFAULT_PAGE_SIZE,
+    totalCount: 0,
+    totalPages: 1,
+  });
   const [items, setItems] = useState<ConsultationSummary[]>([]);
   const [isLoadingList, setIsLoadingList] = useState(true);
   const [listError, setListError] = useState('');
@@ -72,12 +87,16 @@ export function AdminDashboard({
   const [isChangingPw, setIsChangingPw] = useState(false);
 
   const loadList = useCallback(
-    async (query: string) => {
+    async (query: string, targetPage: number) => {
       setIsLoadingList(true);
       setListError('');
       try {
-        const result = await fetchConsultations(token, query);
-        setItems(result);
+        const result = await fetchConsultations(token, query, targetPage, DEFAULT_PAGE_SIZE);
+        setItems(result.items);
+        setPagination(result.pagination);
+        if (result.pagination.page !== targetPage) {
+          setPage(result.pagination.page);
+        }
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           onLogout();
@@ -93,10 +112,10 @@ export function AdminDashboard({
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      loadList(searchQuery);
+      loadList(searchQuery, page);
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [searchQuery, loadList]);
+  }, [searchQuery, page, loadList]);
 
   useEffect(() => {
     onActivePrintRecordChange(selectedRecord);
@@ -146,7 +165,7 @@ export function AdminDashboard({
       setEditDraft(updated.data);
       setIsEditing(false);
       setToastMessage('상담차트 수정 내용이 저장되었습니다.');
-      await loadList(searchQuery);
+      await loadList(searchQuery, page);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onLogout();
@@ -168,7 +187,7 @@ export function AdminDashboard({
       setEditDraft(null);
       setIsEditing(false);
       setToastMessage('상담차트가 삭제되었습니다.');
-      await loadList(searchQuery);
+      await loadList(searchQuery, page);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onLogout();
@@ -221,7 +240,8 @@ export function AdminDashboard({
             상담차트 관리
           </h1>
           <p className="mt-1 text-sm text-ink-secondary tabular-nums">
-            닥터포헤어 성신여대점 · 총 {items.length}건 조회됨
+            닥터포헤어 성신여대점 · {searchQuery.trim() ? `전체 검색 결과 ${pagination.totalCount}건` : `전체 ${pagination.totalCount}건`}
+            {pagination.totalPages > 1 && ` · ${pagination.page} / ${pagination.totalPages}페이지`}
           </p>
         </div>
 
@@ -361,8 +381,11 @@ export function AdminDashboard({
               type="search"
               aria-label="고객 이름 검색"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="고객 이름 검색 (일부 글자 입력 가능)"
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="전체 고객 이름 검색 (일부 글자 입력 가능)"
               className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl border border-line-strong bg-white text-sm text-ink placeholder:text-ink-muted focus:border-brand transition-colors"
             />
           </div>
@@ -373,7 +396,7 @@ export function AdminDashboard({
                 <p className="text-sm font-medium text-brand">{listError}</p>
                 <button
                   type="button"
-                  onClick={() => loadList(searchQuery)}
+                  onClick={() => loadList(searchQuery, page)}
                   className="mt-4 min-h-[40px] px-4 py-2 rounded-lg border border-line-strong text-sm font-medium text-ink hover:bg-canvas"
                 >
                   다시 시도
@@ -399,7 +422,10 @@ export function AdminDashboard({
                 {searchQuery.trim() && (
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
+                    onClick={() => {
+                      setSearchQuery('');
+                      setPage(1);
+                    }}
                     className="mt-4 min-h-[40px] px-4 py-2 rounded-lg border border-line-strong text-sm font-medium text-ink hover:bg-canvas"
                   >
                     전체 목록 보기
@@ -407,66 +433,143 @@ export function AdminDashboard({
                 )}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[700px]">
-                  <thead>
-                    <tr className="border-b border-line bg-canvas/70 text-xs font-semibold text-ink-secondary">
-                      <th className="py-3 px-4 w-16">번호</th>
-                      <th className="py-3 px-4">작성일시</th>
-                      <th className="py-3 px-4">고객명</th>
-                      <th className="py-3 px-4 w-20">구분</th>
-                      <th className="py-3 px-4">연락처</th>
-                      <th className="py-3 px-4">방문경로</th>
-                      <th className="py-3 px-4">케어 프로그램</th>
-                      <th className="py-3 px-4 text-right w-24">관리</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line text-sm">
-                    {items.map((item) => (
-                      <tr
-                        key={item.id}
-                        className="hover:bg-canvas/60 transition-colors"
-                      >
-                        <td className="py-3.5 px-4 text-ink-muted tabular-nums">#{item.id}</td>
-                        <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
-                          {formatKoreanDateTime(item.createdAt)}
-                        </td>
-                        <td className="py-3.5 px-4 font-semibold text-ink">
-                          <button
-                            type="button"
-                            onClick={() => handleSelectRecord(item.id)}
-                            className="hover:text-brand hover:underline underline-offset-2 text-left"
-                          >
-                            {item.name}
-                          </button>
-                        </td>
-                        <td className="py-3.5 px-4 text-ink-secondary">
-                          {item.gender === 'woman' ? '여성' : '남성'}
-                        </td>
-                        <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
-                          {item.phone}
-                        </td>
-                        <td className="py-3.5 px-4 text-ink-secondary max-w-[180px] truncate">
-                          {item.visitPaths.length > 0 ? item.visitPaths.join(' · ') : '-'}
-                        </td>
-                        <td className="py-3.5 px-4 text-ink-secondary max-w-[200px] truncate">
-                          {item.programName || '-'}
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleSelectRecord(item.id)}
-                            disabled={isLoadingDetail}
-                            className="min-h-[34px] px-3 py-1 rounded-lg border border-line-strong text-xs font-semibold text-ink hover:border-brand hover:text-brand transition-colors whitespace-nowrap"
-                          >
-                            상세보기
-                          </button>
-                        </td>
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse min-w-[700px]">
+                    <thead>
+                      <tr className="border-b border-line bg-canvas/70 text-xs font-semibold text-ink-secondary">
+                        <th className="py-3 px-4 w-16">번호</th>
+                        <th className="py-3 px-4">작성일시</th>
+                        <th className="py-3 px-4">고객명</th>
+                        <th className="py-3 px-4 w-20">구분</th>
+                        <th className="py-3 px-4">연락처</th>
+                        <th className="py-3 px-4">방문경로</th>
+                        <th className="py-3 px-4">케어 프로그램</th>
+                        <th className="py-3 px-4 text-right w-24">관리</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-line text-sm">
+                      {items.map((item) => (
+                        <tr
+                          key={item.id}
+                          className="hover:bg-canvas/60 transition-colors"
+                        >
+                          <td className="py-3.5 px-4 text-ink-muted tabular-nums">#{item.id}</td>
+                          <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
+                            {formatKoreanDateTime(item.createdAt)}
+                          </td>
+                          <td className="py-3.5 px-4 font-semibold text-ink">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectRecord(item.id)}
+                              className="hover:text-brand hover:underline underline-offset-2 text-left"
+                            >
+                              {item.name}
+                            </button>
+                          </td>
+                          <td className="py-3.5 px-4 text-ink-secondary">
+                            {item.gender === 'woman' ? '여성' : '남성'}
+                          </td>
+                          <td className="py-3.5 px-4 text-ink-secondary tabular-nums whitespace-nowrap">
+                            {item.phone}
+                          </td>
+                          <td className="py-3.5 px-4 text-ink-secondary max-w-[180px] truncate">
+                            {item.visitPaths.length > 0 ? item.visitPaths.join(' · ') : '-'}
+                          </td>
+                          <td className="py-3.5 px-4 text-ink-secondary max-w-[200px] truncate">
+                            {item.programName || '-'}
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectRecord(item.id)}
+                              disabled={isLoadingDetail}
+                              className="min-h-[34px] px-3 py-1 rounded-lg border border-line-strong text-xs font-semibold text-ink hover:border-brand hover:text-brand transition-colors whitespace-nowrap"
+                            >
+                              상세보기
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Pagination Bar (30 records per page) */}
+                {(() => {
+                  const range = getDisplayRange(pagination);
+                  const pageTokens = getVisiblePageTokens(pagination.page, pagination.totalPages);
+                  return (
+                    <nav
+                      aria-label="상담차트 페이지 이동"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 border-t border-line bg-canvas/40"
+                    >
+                      <p className="text-xs text-ink-secondary tabular-nums">
+                        {searchQuery.trim() ? `검색 결과 ${pagination.totalCount}건` : `전체 ${pagination.totalCount}건`} 중{' '}
+                        <span className="font-semibold text-ink">
+                          {range.start}–{range.end}
+                        </span>
+                        건 표시 (페이지당 {pagination.pageSize}명)
+                      </p>
+
+                      {pagination.totalPages > 1 && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setPage((prev) => Math.max(1, prev - 1))}
+                            disabled={pagination.page <= 1 || isLoadingList}
+                            aria-label="이전 페이지"
+                            className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line-strong bg-white text-xs font-medium text-ink hover:bg-canvas disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                            이전
+                          </button>
+
+                          {pageTokens.map((tokenItem, idx) =>
+                            tokenItem === 'ellipsis' ? (
+                              <span
+                                key={`ellipsis-${idx}`}
+                                aria-hidden="true"
+                                className="px-1.5 text-xs text-ink-muted select-none"
+                              >
+                                …
+                              </span>
+                            ) : (
+                              <button
+                                key={tokenItem}
+                                type="button"
+                                onClick={() => setPage(tokenItem)}
+                                aria-label={`${tokenItem}페이지`}
+                                aria-current={tokenItem === pagination.page ? 'page' : undefined}
+                                className={`min-w-[36px] min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-semibold tabular-nums transition-colors ${
+                                  tokenItem === pagination.page
+                                    ? 'bg-brand text-white border border-brand'
+                                    : 'bg-white text-ink border border-line-strong hover:bg-canvas'
+                                }`}
+                              >
+                                {tokenItem}
+                              </button>
+                            )
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPage((prev) => Math.min(pagination.totalPages, prev + 1))
+                            }
+                            disabled={pagination.page >= pagination.totalPages || isLoadingList}
+                            aria-label="다음 페이지"
+                            className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line-strong bg-white text-xs font-medium text-ink hover:bg-canvas disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                          >
+                            다음
+                            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+                    </nav>
+                  );
+                })()}
+              </>
             )}
           </div>
         </div>

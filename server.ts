@@ -26,6 +26,11 @@ import {
   verifyPasswordHash,
   verifyPlainPasswordTimingSafe,
 } from './server/auth.ts';
+import {
+  DEFAULT_PAGE_SIZE,
+  sanitizePageParam,
+  sanitizePageSizeParam,
+} from './src/shared/pagination.ts';
 import { sanitizeConsultationData, validateConsultationForSubmit } from './src/shared/validation.ts';
 
 dotenv.config();
@@ -186,11 +191,13 @@ app.post('/api/consultations', (req, res) => {
   });
 });
 
-// Admin: List & search consultations by customer name
+// Admin: List & search consultations across all stored records with 30-item pagination
 app.get('/api/consultations', requireAdminAuth, (req, res) => {
   const query = typeof req.query.q === 'string' ? req.query.q : '';
-  const items = listConsultations(query);
-  res.json({ items });
+  const page = sanitizePageParam(req.query.page, 1);
+  const pageSize = sanitizePageSizeParam(req.query.pageSize, DEFAULT_PAGE_SIZE);
+  const result = listConsultations(query, page, pageSize);
+  res.json(result);
 });
 
 // Admin: Fetch single consultation record

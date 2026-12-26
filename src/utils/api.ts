@@ -2,8 +2,9 @@ import type {
   AdminStatusResponse,
   ConsultationFormData,
   ConsultationRecord,
-  ConsultationSummary,
+  PaginatedConsultationsResponse,
 } from '../shared/chartSchema.ts';
+import { DEFAULT_PAGE_SIZE } from '../shared/pagination.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -93,13 +94,17 @@ export async function changeAdminPassword(
 
 export async function fetchConsultations(
   token: string,
-  query: string = ''
-): Promise<ConsultationSummary[]> {
-  const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
-  const result = await requestJson<{ items: ConsultationSummary[] }>(`/api/consultations${qs}`, {
+  query: string = '',
+  page: number = 1,
+  pageSize: number = DEFAULT_PAGE_SIZE
+): Promise<PaginatedConsultationsResponse> {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set('q', query.trim());
+  params.set('page', String(page));
+  params.set('pageSize', String(pageSize));
+  return requestJson<PaginatedConsultationsResponse>(`/api/consultations?${params.toString()}`, {
     headers: authHeader(token),
   });
-  return result.items;
 }
 
 export async function fetchConsultationDetail(
